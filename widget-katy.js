@@ -2054,8 +2054,10 @@ const fd = new FormData();
                             var vs = prod.variants || [];
                             var imgsVar = {}; vs.forEach(function (v) { if (v.featured_image && v.featured_image.src) imgsVar[chave(v.featured_image.src)] = 1; });
                             if (Object.keys(imgsVar).length < 2) return null;
-                            var idEl = document.querySelector('form[action*="/cart/add"] [name="id"]');
-                            var vid = String(new URLSearchParams(location.search).get('variant') || (idEl && idEl.value) || '');
+                            // 11/11: tema da Katy usa um radio por cor; pegar o MARCADO (antes pegava o 1º = sempre a 1ª cor)
+                            var _F = 'form[action*="/cart/add"] ';
+                            var idEl = document.querySelector(_F + '[name="id"]:checked') || document.querySelector(_F + 'select[name="id"]') || document.querySelector(_F + '[name="id"]');
+                            var vid = String((idEl && idEl.value) || new URLSearchParams(location.search).get('variant') || '');
                             var sel = vs.filter(function (v) { return String(v.id) === vid; })[0] || null;
                             if (!sel || !sel.featured_image) return null;
                             sel = { image_url: sel.featured_image.src };
