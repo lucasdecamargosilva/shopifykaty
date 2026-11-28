@@ -1992,6 +1992,7 @@ setInterval(function(){var el=document.getElementById('q-step-error');if(!el)ret
             startLoadingProgress();
 
             runGeneration._busy = true;
+            let _plEtapa = 'inicio';
             try {
                 // Guard: re-valida telefone antes de submeter (evita whatsapp vazio)
                 const _finalNums = (phoneInput.value || '').replace(/\D/g, '');
@@ -2004,6 +2005,11 @@ setInterval(function(){var el=document.getElementById('q-step-error');if(!el)ret
                 }
 let _plSv = null; try { _plSv = await plSelectedVariant(); } catch (_) {}
 const fd = new FormData();
+                // 28/11/2026: código único da prova. Se a conexão cair (o iPhone corta em ~60 s), o gerador termina
+                // a prova mesmo assim e o widget busca a imagem pronta por este código em vez de mostrar erro.
+                const _plReq = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+                fd.append('req_id', _plReq);
+                _plEtapa = 'fotos de referencia';
                 fd.append('person_image', await toJpeg(userPhoto), 'person.jpg');
                 fd.append('whatsapp', '55' + phoneInput.value.replace(/\D/g, ''));
                 fd.append('phone_raw', phoneInput.value);
@@ -2032,9 +2038,12 @@ const fd = new FormData();
                     // Regra Katy: envia todas as fotos do óculos no rosto como referências.
                     if (!faceDetectPromise) startFaceDetect();
                     // Aguarda a galeria inteira: não envia uma lista parcial após 9 segundos.
-                    await Promise.race([faceDetectPromise, new Promise(function (_, reject) {
-                        setTimeout(function () { reject(new Error('Tempo excedido ao analisar as referências.')); }, 30000);
-                    })]);
+                    // 28/11/2026: se a análise de rosto demorar (celular lento/4G), segue com as fotos da galeria em vez de dar erro.
+                    try {
+                        await Promise.race([faceDetectPromise, new Promise(function (_, reject) {
+                            setTimeout(function () { reject(new Error('Tempo excedido ao analisar as referências.')); }, 30000);
+                        })]);
+                    } catch (_fdE) { try { window.__plTrace && window.__plTrace('referencias lentas', String((_fdE && _fdE.message) || _fdE), { rede: (navigator.connection || {}).effectiveType || null }); } catch (_) {} }
 
                     allProdImgs = plApplyVariant((_faceUrls && _faceUrls.length ? _faceUrls : allProdImgs).slice(0,20), _plSv).slice(0,20);
                 console.log('[PL Katy] variante:', _plSv ? _plSv.title : '(sem variante)', '| principal:', allProdImgs[0]);
@@ -2129,10 +2138,49 @@ const fd = new FormData();
                             });
                             fd.append('product_image_' + _slot + '_b64', _b64);
                         }
-                    } catch (error) { throw error; }
+                    } catch (error) {
+                        // 28/11/2026: uma foto de referência que não baixa não derruba a prova — segue com as outras.
+                        try { window.__plTrace && window.__plTrace('referencia pulada', String((error && error.message) || error) + ' | ' + String(allProdImgs[_pi]).slice(0, 160), null); } catch (_) {}
+                    }
                 }
+                if (!_primaryDone) throw new Error('nenhuma foto de referência baixou');
 
-                const res = await fetch(WEBHOOK_PROVA, { method: 'POST', body: fd });
+                _plEtapa = 'gerador';
+                const _plT0 = Date.now();
+                const _plBusca = async function () {
+                    // pergunta a cada 3 s se a prova deste código já ficou pronta (até ~3 min do início)
+                    while (Date.now() - _plT0 < 180000) {
+                        await new Promise(function (r) { setTimeout(r, 3000); });
+                        try {
+                            const _r = await fetch('https://n8n.segredosdodrop.com/webhook/pl-prova-resultado', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ req_id: _plReq }) });
+                            const _d = await _r.json();
+                            if (_d && _d.pronto && _d.url) return _d.url;
+                        } catch (_) {}
+                    }
+                    return null;
+                };
+                const _plComoResposta = function (url) {
+                    return { ok: true, status: 200, headers: { get: function () { return 'image/png'; } }, blob: function () { return fetch(url).then(function (r) { return r.blob(); }); } };
+                };
+                let res;
+                try {
+                    res = await fetch(WEBHOOK_PROVA, { method: 'POST', body: fd });
+                    // 500 = a execução falhou no servidor: tenta 1x de novo. 502/503/504 = o proxy desistiu mas a prova pode estar saindo: busca pelo código.
+                    if (res.status === 500) {
+                        try { window.__plTrace && window.__plTrace('gerador 500 - nova tentativa', 'repetindo a prova 1x', { ms: Date.now() - _plT0 }); } catch (_) {}
+                        res = await fetch(WEBHOOK_PROVA, { method: 'POST', body: fd });
+                    }
+                    if (res.status === 502 || res.status === 503 || res.status === 504) {
+                        const _u = await _plBusca();
+                        if (_u) { res = _plComoResposta(_u); try { window.__plTrace && window.__plTrace('prova recuperada', 'HTTP ' + res.status + ' - prova buscada pelo codigo', { ms: Date.now() - _plT0 }); } catch (_) {} }
+                    }
+                } catch (_netE) {
+                    // conexão caiu (iPhone ~60 s, rede móvel): o gerador continua; busca a prova pronta pelo código
+                    const _u = await _plBusca();
+                    if (!_u) throw _netE;
+                    res = _plComoResposta(_u);
+                    try { window.__plTrace && window.__plTrace('prova recuperada', 'conexao caiu (' + String((_netE && _netE.message) || _netE) + ') - prova buscada pelo codigo', { ms: Date.now() - _plT0 }); } catch (_) {}
+                }
 
                 const contentType = res.headers.get("content-type") || "";
                 if (contentType.includes("application/json")) {
@@ -2167,8 +2215,10 @@ const fd = new FormData();
                     document.getElementById('q-loading-box').style.display = 'none';
                     photoStep.style.display = 'flex';
                     showError();
-                } else { throw new Error(); }
+                } else { throw new Error('gerador respondeu HTTP ' + res.status); }
             } catch (e) {
+                // 28/11/2026: registra o MOTIVO da tela de erro (etapa + mensagem) para achar a causa de verdade
+                try { window.__plTrace && window.__plTrace('motivo da tela de erro', (typeof _plEtapa !== 'undefined' ? _plEtapa : '?') + ': ' + String((e && e.message) || e || 'sem mensagem'), { rede: (navigator.connection || {}).effectiveType || null }); } catch (_) {}
                 document.getElementById('q-loading-box').style.display = 'none';
                 photoStep.style.display = 'flex';
                 showError();
