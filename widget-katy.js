@@ -1,3 +1,5 @@
+/* PL 22/12/2026: iOS 15 nao tem AbortSignal.timeout (a prova quebrava ao baixar as fotos do produto) */
+;(function(){try{if(typeof AbortSignal!=='undefined'&&typeof AbortController!=='undefined'&&!AbortSignal.timeout){AbortSignal.timeout=function(ms){var c=new AbortController();setTimeout(function(){c.abort();},ms);return c.signal;};}}catch(e){}})();
 /* PL tracing v2 (21/10/2026): avisa o painel de gestao (Tracing) quando a prova falha. Nao muda o fluxo do widget. */
 (function(){try{
 if(window.__PL_TRACE__)return;window.__PL_TRACE__=1;
